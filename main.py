@@ -1,7 +1,19 @@
+"""Numerical tools for controllable bosonic variational sensor networks.
+
+This module implements the simulation backbone for Liao et al. (2024):
+physical-layer data are encoded as bosonic displacement channels, a first
+ECD-based VQC prepares a probe state, the channel acts on the probe, and a
+second ECD-based VQC maps the quantum measurement result to a binary qubit
+classification outcome.
+
+The public experiment scripts import this file directly and optimize the
+parameter vector with PyTorch autograd. Most routines therefore keep data and
+state objects as torch tensors instead of NumPy arrays.
+"""
+
 import colorsys
 
 import matplotlib
-import qutip.operators
 import torch
 import numpy as np
 import scipy
@@ -17,9 +29,10 @@ import random
 import math
 from scipy.integrate import quad
 from torch.optim.lr_scheduler import StepLR
-from scipy.integrate import simps
+from scipy.integrate import simpson as simps
 
-# define some  basic operators in pytorch
+# Basic qubit operators. Bosonic operators are created on demand with the
+# Fock cutoff Nt because their matrix size depends on the truncation.
 paulio = torch.tensor([[1, 0], [0, 1]], dtype=torch.complex128)
 paulix = torch.tensor([[0, 1], [1, 0]], dtype=torch.complex128)
 pauliy = torch.tensor([[0, -1j], [1j, 0]], dtype=torch.complex128)
@@ -75,7 +88,7 @@ def complex_displacement_operator(alpha_real, alpha_img, Nt):
     :param alpha_real: the real part of alpha
     :param alpha_img: the imaginary part of alpha
     :param Nt: the truncation dimension
-    :return: the displacement operatorD(alpha) representation in the number basis
+    :return: the displacement operator D(alpha) representation in the number basis
     """
 
     x = position(Nt)
@@ -158,7 +171,8 @@ def SUM_gate(Nt):
     return U
 
 
-# ECD gate acting on one qubit and one mode
+# One ECD layer plus qubit rotation, acting on one qubit and one qumode.
+# This is the elementary universal-control block used to build U_p and V_m.
 def ECD_unitary(alpha1, alpha2, psi, theta, Nt):
     D = complex_displacement_operator(alpha1, alpha2, Nt)
     ul = dagger(D) * torch.sin(theta / 2) * torch.exp(1j * (psi - torch.tensor(np.pi / 2)))
@@ -169,7 +183,7 @@ def ECD_unitary(alpha1, alpha2, psi, theta, Nt):
     return ECD
 
 
-# ECD gate acting on one qubit and one mode with multiples layers
+# Stack ECD layers for a single qubit-mode VQC.
 def ECD_QM(alphas, betas, Nt, depth):
     Uecd = torch.eye(2 * Nt, dtype=torch.complex128)
 
@@ -184,7 +198,7 @@ def ECD_QM(alphas, betas, Nt, depth):
     return Uecd
 
 
-# ECD gate acting on one qubit and two mode state
+# Apply one ECD layer to one selected qumode inside a two-qumode state.
 def ECD_unitary_QMM(alpha1, alpha2, psi, theta, Nt, target, state):
     ECD_QM = ECD_unitary(alpha1, alpha2, psi, theta, Nt)
     ECD_QM = ECD_QM.reshape(2, Nt, 2, Nt)
@@ -197,7 +211,7 @@ def ECD_unitary_QMM(alpha1, alpha2, psi, theta, Nt, target, state):
     return state_post
 
 
-# ECD gate acting on one qubit and three mode state
+# Apply one ECD layer to one selected qumode inside a three-qumode state.
 def ECD_unitary_QMMM(alpha1, alpha2, psi, theta, Nt, target, state):
     ECD_QM = ECD_unitary(alpha1, alpha2, psi, theta, Nt)
     ECD_QM = ECD_QM.reshape(2, Nt, 2, Nt)
@@ -325,14 +339,13 @@ def ECD_unitary_QM_Mulstate(alpha1, alpha2, psi, theta, n_data, Nt, state):
 
 def total_error_displacement_onemode_mulstate(data, parameters, depth, Nt, entangle="UEMR", r=0):
     """
-
-    :param entangle:EN: entangled; UNM: untangled mixed; UNP: unentangle projection
+    :param entangle: EN: entangled; UEMR: unentangled measurement readout; UEMS: unentangled mixed state; UEP: unentangled projection
     :param r: the squeezing parameter
-    :param data: data = [alpha_x,alpha_y,label]
-    :param parameters:
-    :param depth:
-    :param Nt:
-    :return:
+    :param data: data = [alpha_x, label]
+    :param parameters: variational ECD parameters
+    :param depth: number of ECD layers
+    :param Nt: truncation dimension
+    :return: error, input energy, input state
     """
     n_data = data.shape[0]
     dimension = 2 * Nt
@@ -341,13 +354,13 @@ def total_error_displacement_onemode_mulstate(data, parameters, depth, Nt, entan
     S = torch.kron(paulio, squeezed_operator(r, torch.tensor(0), Nt))
     state = S @ state  # initial state
 
-    alphas_t0_p = parameters[0 * depth:2 * depth]  # alphas for the  1st mode in preparation
-    alphas_t0_m = parameters[2 * depth:4 * depth]  # alphas for the  1st mode in measurement
+    alphas_t0_p = parameters[0 * depth:2 * depth]  # preparation displacement controls
+    alphas_t0_m = parameters[2 * depth:4 * depth]  # measurement displacement controls
 
-    betas_t0_p = parameters[4 * depth:6 * depth]  # betas for the  1st mode in preparation
-    betas_t0_m = parameters[6 * depth:8 * depth]  # betas for the  1st mode in measurement
+    betas_t0_p = parameters[4 * depth:6 * depth]  # preparation qubit rotations
+    betas_t0_m = parameters[6 * depth:8 * depth]  # measurement qubit rotations
 
-    # training the input state
+    # U_p: train the input probe state before the sensing channel.
     for i in range(depth):
         state = ECD_unitary(alpha1=alphas_t0_p[2 * i], alpha2=alphas_t0_p[2 * i + 1],
                             psi=betas_t0_p[2 * i], theta=betas_t0_p[2 * i + 1], Nt=Nt) @ state
@@ -379,7 +392,7 @@ def total_error_displacement_onemode_mulstate(data, parameters, depth, Nt, entan
 
             state = torch.concatenate((state, torch.zeros((int(dimension / 2), 1))), dim=0)
 
-            # go through the displacement
+            # Sensing channel D(alpha). Add displacement/noise-channel edits here.
             state_mul = torch.tensor([])
             for i in range(n_data):
                 Displacement = torch.kron(
@@ -387,13 +400,13 @@ def total_error_displacement_onemode_mulstate(data, parameters, depth, Nt, entan
                     complex_displacement_operator(data[i, 0], torch.tensor([0]), Nt=Nt))
                 state_mul = torch.concatenate((state_mul, Displacement @ state), 1)
 
-            # training the measurement
+            # V_m: train the measurement circuit before computational readout.
             for i in range(depth):
                 state_mul = ECD_unitary_QM_Mulstate(alpha1=alphas_t0_m[2 * i], alpha2=alphas_t0_m[2 * i + 1],
                                                     psi=betas_t0_m[2 * i], theta=betas_t0_m[2 * i + 1], n_data=n_data,
                                                     Nt=Nt, state=state_mul)
 
-            # error probability of the data
+            # Binary readout error for labels 0/1.
             error = 0
             for i in range(n_data):
                 stateout = state_mul[:, i].reshape(-1, 1)
@@ -410,14 +423,13 @@ def total_error_displacement_onemode_mulstate(data, parameters, depth, Nt, entan
 
 def total_hl_displacement_onemode_mulstate(data, parameters, depth, Nt, entangle="UEMR", r=0):
     """
-
-    :param entangle:EN: entangled; UNM: untangled mixed; UNP: unentangle projection
+    :param entangle: EN: entangled; UEMR: unentangled measurement readout; UEMS: unentangled mixed state; UEP: unentangled projection
     :param r: the squeezing parameter
-    :param data: data = [alpha_x,alpha_y,label]
-    :param parameters:
-    :param depth:
-    :param Nt:
-    :return:
+    :param data: data = [alpha_x, label]
+    :param parameters: variational ECD parameters for input-state preparation
+    :param depth: number of ECD layers
+    :param Nt: truncation dimension
+    :return: Helstrom limit, input energy, input state
     """
     n_data = data.shape[0]
     data0 = data[data[:, 1] == 0]
@@ -536,14 +548,13 @@ def total_error_displacement_onemode_mulstate_fixedinput(inputstate, data, param
 
 def total_error_complex_displacement_onemode_mulstate(data, parameters, depth, Nt, entangle="UEMR", r=0):
     """
-
-    :param entangle:EN: entangled; UNM: untangled mixed; UNP: unentangle projection
+    :param entangle: EN: entangled; UEMR: unentangled measurement readout; UEP: unentangled projection; EN-inverse: entangled inverse measurement
     :param r: the squeezing parameter
-    :param data: data = [alpha_x,alpha_y,label]
-    :param parameters:
-    :param depth:
-    :param Nt:
-    :return:
+    :param data: data = [alpha_x, alpha_y, label]
+    :param parameters: variational ECD parameters
+    :param depth: number of ECD layers
+    :param Nt: truncation dimension
+    :return: error, input energy, input state
     """
     data0 = data[data[:, 2] == 0, :]
     data1 = data[data[:, 2] == 1, :]
@@ -593,7 +604,7 @@ def total_error_complex_displacement_onemode_mulstate(data, parameters, depth, N
 
             state = torch.concatenate((state, torch.zeros((int(dimension / 2), 1))), dim=0)
 
-            # go through the displacement
+            # Sensing channel D(alpha_real + i alpha_imag).
             state_mul = torch.tensor([])
             for i in range(n_data):
                 Displacement = torch.kron(
@@ -893,15 +904,15 @@ def ECD_unitary_QMM_Mulstate(alpha1, alpha2, psi, theta, n_data, Nt, target, sta
 def total_error_displacement_twomode_mulstate(data, parameters, depth, Nt, entangle="UEMR", SECONDFIXEDZERO=False,
                                               BS=False, displace="2dreal"):
     """
-
-    :param BS:
-    :param entangle:EN: entangled; UNM: untangled mixed; UNP: unentangle projection
-    :param r: the squeezing parameter
-    :param data: data = [alpha_x,alpha_y,label]
-    :param parameters:
-    :param depth:
-    :param Nt:
-    :return:
+    :param entangle: EN: entangled; UEMR: unentangled measurement readout
+    :param SECONDFIXEDZERO: if True, fixes the second mode controls to zero
+    :param BS: if True, applies beam splitter mixing between the two modes
+    :param displace: displacement model, for example "2dreal"
+    :param data: data = [alpha_x, alpha_y, label]
+    :param parameters: variational ECD parameters
+    :param depth: number of ECD layers
+    :param Nt: truncation dimension
+    :return: error, input energy, input state
     """
     data0 = data[data[:, 2] == 0, :]
     data1 = data[data[:, 2] == 1, :]
@@ -913,15 +924,15 @@ def total_error_displacement_twomode_mulstate(data, parameters, depth, Nt, entan
     state[0, 0] = 1
 
 
-    alphas_t0_p = parameters[0 * depth:2 * depth]  # alphas for the  1st mode in preparation
-    alphas_t1_p = parameters[2 * depth:4 * depth]  # alphas for the  2nd mode in preparation
-    alphas_t0_m = parameters[4 * depth:6 * depth]  # alphas for the  1st mode in measurement
-    alphas_t1_m = parameters[6 * depth:8 * depth]  # alphas for the  2nd mode in measurement
+    alphas_t0_p = parameters[0 * depth:2 * depth]  # mode-0 preparation displacement controls
+    alphas_t1_p = parameters[2 * depth:4 * depth]  # mode-1 preparation displacement controls
+    alphas_t0_m = parameters[4 * depth:6 * depth]  # mode-0 measurement displacement controls
+    alphas_t1_m = parameters[6 * depth:8 * depth]  # mode-1 measurement displacement controls
 
-    betas_t0_p = parameters[8 * depth:10 * depth]  # betas for the  1st mode in preparation
-    betas_t1_p = parameters[10 * depth:12 * depth]  # betas for the  2nd mode in preparation
-    betas_t0_m = parameters[12 * depth:14 * depth]  # betas for the  1st mode in measurement
-    betas_t1_m = parameters[14 * depth:16 * depth]  # betas for the  2nd mode in measurement
+    betas_t0_p = parameters[8 * depth:10 * depth]  # mode-0 preparation qubit rotations
+    betas_t1_p = parameters[10 * depth:12 * depth]  # mode-1 preparation qubit rotations
+    betas_t0_m = parameters[12 * depth:14 * depth]  # mode-0 measurement qubit rotations
+    betas_t1_m = parameters[14 * depth:16 * depth]  # mode-1 measurement qubit rotations
 
     if SECONDFIXEDZERO:
         alphas_t1_p = torch.zeros(2 * depth)
@@ -1643,11 +1654,10 @@ def beam_splitter_matrix(theta, phi1, phi2, phi3=torch.tensor([0])):
 
 def error_probability_onemode_Gau(data, r, threshold):
     """
-
-    :param data:
-    :param bs_parameters: theta1, theta2,gamma
-    :param Nt:
-    :return:
+    :param data: data = [alpha_x, label]
+    :param r: squeezing parameter
+    :param threshold: homodyne threshold
+    :return: error probability
     """
 
     mean_vec = torch.tensor([0.0, 0.0], dtype=torch.float32).reshape(-1, 1)
@@ -1680,11 +1690,10 @@ def total_error_onemode_GAU(data, r, threshold):
 
 def error_probability_twomode_Gau(data, bs_parameters, r):
     """
-
-    :param data:
-    :param bs_parameters: theta1, theta2,gamma
-    :param Nt:
-    :return:
+    :param data: data = [alpha_x, alpha_y, label]
+    :param bs_parameters: beam splitter parameters and threshold
+    :param r: squeezing parameter
+    :return: error probability
     """
 
     mean_vec = torch.tensor([0.0, 0.0, 0.0, 0.0], dtype=torch.float32).reshape(-1, 1)
@@ -2429,7 +2438,22 @@ def Gaussian_error_onemode(data, n_constraint, thr):
     return error / n_data
 
 
+# ---------------------------------------------------------------------------
+# Dataset generators
+#
+# The last column is always the class label. Earlier columns are displacement
+# coordinates. 1D real data uses [alpha, label]; complex/two-mode data uses
+# [alpha_real, alpha_imag, label].
+# ---------------------------------------------------------------------------
+
+
 def data_one_dimensional_linear(epsilon, delta, n_data):
+    """
+    :param epsilon: center displacement amplitude
+    :param delta: half-width of the sampled interval
+    :param n_data: number of samples per class
+    :return: data = [alpha_x, label]
+    """
     x = torch.linspace(epsilon - delta, epsilon + delta, n_data).reshape(-1, 1)
     data0 = torch.concatenate((x, torch.zeros(n_data).reshape(-1, 1)), dim=1)
     data1 = torch.concatenate((-x, torch.ones(n_data).reshape(-1, 1)), dim=1)
@@ -2438,6 +2462,12 @@ def data_one_dimensional_linear(epsilon, delta, n_data):
 
 
 def data_one_dimensional_linear_gaussian_noise(epsilon, delta, n_data):
+    """
+    :param epsilon: center displacement amplitude
+    :param delta: standard deviation of the Gaussian displacement noise
+    :param n_data: number of samples per class
+    :return: data = [alpha_x, label]
+    """
     noise = np.random.normal(0, delta, n_data)
 
     x0 = (epsilon + torch.tensor(noise)).reshape(-1, 1)
@@ -2595,6 +2625,12 @@ def data_one_dimensional_linear_Gaussian(epsilon, delta, n_data):
 
 
 def data_binary_pqaussian_noise(epsilon, sigma, n_data):
+    """
+    :param epsilon: center displacement amplitude on q
+    :param sigma: standard deviation of Gaussian noise on q and p
+    :param n_data: number of samples per class
+    :return: data = [alpha_x, alpha_y, label]
+    """
     x0 = torch.tensor(np.random.normal(epsilon, sigma, n_data)).reshape(-1, 1)
     y0 = torch.tensor(np.random.normal(0, sigma, n_data)).reshape(-1, 1)
     x1 = torch.tensor(np.random.normal(-epsilon, sigma, n_data)).reshape(-1, 1)
