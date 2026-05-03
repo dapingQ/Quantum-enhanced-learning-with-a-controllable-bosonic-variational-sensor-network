@@ -40,6 +40,13 @@ pauliz = torch.tensor([[1, 0], [0, -1]], dtype=torch.complex128)
 
 
 def dagger(A):
+    """
+    Return the Hermitian adjoint used throughout the state and density-matrix calculations.
+
+    :formula: A^\dagger = (A^*)^T
+    :param A: input matrix
+    :return: conjugate transpose of A
+    """
     return A.conj().t()
 
 
@@ -48,22 +55,50 @@ def qt2torch(qt_object):
 
 
 def destroy(N):
+    """
+    Build the truncated bosonic annihilation operator in the Fock basis.
+
+    :formula: a = sum_{n=1}^{N-1} sqrt(n) |n-1><n|
+    :param N: Fock-space truncation dimension
+    :return: annihilation operator a
+    """
     a = qt.destroy(N)
     return qt2torch(a)
 
 
 def create(N):
+    """
+    Build the truncated bosonic creation operator in the Fock basis.
+
+    :formula: a^\dagger = sum_{n=0}^{N-2} sqrt(n+1) |n+1><n|
+    :param N: Fock-space truncation dimension
+    :return: creation operator a^\dagger
+    """
     a_dag = qt.create(N)
     return qt2torch(a_dag)
 
 
 def position(N):
+    """
+    Build the dimensionless position quadrature used for q-displacements and Wigner coordinates.
+
+    :formula: q = (a + a^\dagger) / sqrt(2)
+    :param N: Fock-space truncation dimension
+    :return: position quadrature operator q
+    """
     a, a_dag = qt.destroy(N), qt.create(N)
     q = (a + a_dag) / np.sqrt(2)
     return qt2torch(q)
 
 
 def momentum(N):
+    """
+    Build the dimensionless momentum quadrature used for p-displacements and conjugate shifts.
+
+    :formula: p = i(a^\dagger - a) / sqrt(2)
+    :param N: Fock-space truncation dimension
+    :return: momentum quadrature operator p
+    """
     a, a_dag = qt.destroy(N), qt.create(N)
     p = 1j * (a_dag - a) / np.sqrt(2)
     return qt2torch(p)
@@ -71,9 +106,12 @@ def momentum(N):
 
 def q_displacemetn(r, Nt):
     """
+    Apply a real displacement along q by exponentiating the momentum generator.
 
-    :param r:
-    :return: exp(-1j* r* operator(p))
+    :formula: exp(-i r p)
+    :param r: displacement amount along q
+    :param Nt: Fock-space truncation dimension
+    :return: q-displacement unitary
     """
     EM = -1j * r * momentum(Nt)
     eig, T = torch.linalg.eig(EM)  # diagonalizing Exponent matrix
@@ -85,6 +123,10 @@ def q_displacemetn(r, Nt):
 
 def complex_displacement_operator(alpha_real, alpha_img, Nt):
     """
+    Construct the displacement channel operator that encodes one complex sensing datapoint into the bosonic mode.
+
+    :formula: D(alpha) = exp(alpha a^\dagger - alpha^* a), alpha = alpha_real + i alpha_img
+    :formula: D(alpha) = exp(i sqrt(2) alpha_img q) exp(-i sqrt(2) alpha_real p) exp(-alpha_real alpha_img [q,p])
     :param alpha_real: the real part of alpha
     :param alpha_img: the imaginary part of alpha
     :param Nt: the truncation dimension
@@ -111,10 +153,13 @@ def complex_displacement_operator(alpha_real, alpha_img, Nt):
 
 def squeezed_operator(r, theta, Nt):
     """
+    Construct a one-mode squeezing unitary for Gaussian probe-state preparation and baselines.
 
-    :param r:
-    :param theta:
-    :return: the matrix representation of S(xi) = exp( (xi^* a^2- xi a^dagger^2 )/2 ), xi = r exp(i theta)
+    :formula: S(xi) = exp((xi^* a^2 - xi (a^\dagger)^2) / 2), xi = r exp(i theta)
+    :param r: squeezing strength
+    :param theta: squeezing phase
+    :param Nt: Fock-space truncation dimension
+    :return: squeezing unitary S(xi)
     """
     xi = r * torch.exp(1j * theta)
     EM = (torch.conj(xi) * destroy(Nt) @ destroy(Nt) - xi * create(Nt) @ create(Nt)) / 2
@@ -128,10 +173,12 @@ def squeezed_operator(r, theta, Nt):
 
 def unitary_beam_splitter(theta, Nt):
     """
+    Construct a two-mode passive mixing unitary from the anti-Hermitian beam-splitter generator.
 
-    :param theta:
+    :formula: U_BS(theta) = exp(theta(-a b^\dagger + a^\dagger b))
+    :param theta: beam-splitter mixing angle
     :param Nt: cutoff dimension
-    :return:
+    :return: two-mode beam-splitter unitary
     """
     a = destroy(Nt)
     adg = create(Nt)
@@ -151,6 +198,14 @@ def unitary_beam_splitter(theta, Nt):
 
 
 def phase_rotation(theta, Nt):
+    """
+    Rotate a single bosonic mode in phase space by applying a photon-number-dependent phase.
+
+    :formula: R(theta) = exp(-i theta a^\dagger a)
+    :param theta: phase rotation angle
+    :param Nt: Fock-space truncation dimension
+    :return: phase rotation unitary
+    """
     n = torch.arange(0, Nt)
     R = torch.diag_embed(torch.exp(-1j * theta * n))
     R = R.to(torch.complex128)
@@ -158,6 +213,14 @@ def phase_rotation(theta, Nt):
 
 
 def kerr(theta, Nt):
+    """
+    Apply a single-mode Kerr nonlinearity as a quadratic photon-number phase.
+
+    :formula: K(theta) = exp(-i theta (a^\dagger a)^2)
+    :param theta: Kerr nonlinear phase
+    :param Nt: Fock-space truncation dimension
+    :return: Kerr unitary
+    """
     n = torch.arange(0, Nt)
     H = n * n
     K = torch.diag_embed(torch.exp(-1j * theta * H))
@@ -166,6 +229,13 @@ def kerr(theta, Nt):
 
 
 def SUM_gate(Nt):
+    """
+    Build the continuous-variable SUM gate used as a two-mode entangling primitive.
+
+    :formula: U_SUM = exp(-i q_1 p_2)
+    :param Nt: Fock-space truncation dimension
+    :return: two-mode SUM gate
+    """
     H = torch.kron(position(Nt), momentum(Nt))
     U = torch.matrix_exp(-1j * H)
     return U
@@ -174,6 +244,18 @@ def SUM_gate(Nt):
 # One ECD layer plus qubit rotation, acting on one qubit and one qumode.
 # This is the elementary universal-control block used to build U_p and V_m.
 def ECD_unitary(alpha1, alpha2, psi, theta, Nt):
+    """
+    Build one echoed conditional displacement layer followed by qubit mixing, the basic variational block.
+
+    :formula: U_ECD = [[D^\dagger s e^{i(psi-pi/2)}, D^\dagger c], [D c, -D s e^{-i(psi-pi/2)}]]
+    :formula: D = D(alpha1 + i alpha2), c = cos(theta/2), s = sin(theta/2)
+    :param alpha1: real displacement control
+    :param alpha2: imaginary displacement control
+    :param psi: qubit rotation phase
+    :param theta: qubit rotation angle
+    :param Nt: Fock-space truncation dimension
+    :return: one ECD layer acting on a qubit-mode state
+    """
     D = complex_displacement_operator(alpha1, alpha2, Nt)
     ul = dagger(D) * torch.sin(theta / 2) * torch.exp(1j * (psi - torch.tensor(np.pi / 2)))
     ur = dagger(D) * torch.cos(theta / 2)
@@ -185,6 +267,16 @@ def ECD_unitary(alpha1, alpha2, psi, theta, Nt):
 
 # Stack ECD layers for a single qubit-mode VQC.
 def ECD_QM(alphas, betas, Nt, depth):
+    """
+    Stack ECD layers into a full qubit-mode variational circuit for preparation or measurement.
+
+    :formula: U = prod_{l=0}^{depth-1} U_ECD(alpha_{2l}, alpha_{2l+1}, beta_{2l}, beta_{2l+1})
+    :param alphas: displacement parameters for all ECD layers
+    :param betas: qubit rotation parameters for all ECD layers
+    :param Nt: Fock-space truncation dimension
+    :param depth: number of ECD layers
+    :return: stacked qubit-mode variational circuit
+    """
     Uecd = torch.eye(2 * Nt, dtype=torch.complex128)
 
     for i in range(depth):
@@ -227,6 +319,12 @@ def ECD_unitary_QMMM(alpha1, alpha2, psi, theta, Nt, target, state):
 
 
 def p1p2_QMM(state, Nt):
+    """
+    :formula: p_1(n) = sum_m |psi_{n,m}|^2, p_2(m) = sum_n |psi_{n,m}|^2
+    :param state: two-mode qubit-mode state
+    :param Nt: Fock-space truncation dimension per mode
+    :return: marginal photon-number distributions of modes 1 and 2
+    """
     state = state.reshape(2, Nt, Nt)
     prob = torch.abs(state) ** 2
     plist = torch.sum(prob, dim=0)
@@ -236,6 +334,12 @@ def p1p2_QMM(state, Nt):
 
 
 def energy_n_QMM(state, Nt):
+    """
+    :formula: <n_1+n_2> = sum_n n p_1(n) + sum_m m p_2(m)
+    :param state: two-mode qubit-mode state
+    :param Nt: Fock-space truncation dimension per mode
+    :return: total mean photon number
+    """
     p1mode, p2mode = p1p2_QMM(state, Nt)
     n1 = torch.sum(torch.arange(0, Nt) * p1mode)
     n2 = torch.sum(torch.arange(0, Nt) * p2mode)
@@ -244,6 +348,12 @@ def energy_n_QMM(state, Nt):
 
 
 def p1p2p3_QMMM(state, Nt):
+    """
+    :formula: p_k(n) = sum over all other modes and qubit of |psi|^2
+    :param state: three-mode qubit-mode state
+    :param Nt: Fock-space truncation dimension per mode
+    :return: marginal photon-number distributions of modes 1, 2, and 3
+    """
     state = state.reshape(2, Nt, Nt, Nt)
     prob = torch.abs(state) ** 2
     plist = torch.sum(prob, dim=0)
@@ -254,6 +364,12 @@ def p1p2p3_QMMM(state, Nt):
 
 
 def energy_n_QMMM(state, Nt):
+    """
+    :formula: <n_1+n_2+n_3> = sum_k sum_n n p_k(n)
+    :param state: three-mode qubit-mode state
+    :param Nt: Fock-space truncation dimension per mode
+    :return: total mean photon number
+    """
     p1in, p2in, p3in = p1p2p3_QMMM(state, Nt)
     n1 = torch.sum(torch.arange(0, Nt) * p1in)
     n2 = torch.sum(torch.arange(0, Nt) * p2in)
@@ -328,6 +444,19 @@ def error_probability_displacement_twomode(data, parameters, depth, Nt):
 
 
 def ECD_unitary_QM_Mulstate(alpha1, alpha2, psi, theta, n_data, Nt, state):
+    """
+    Apply the same ECD measurement layer to many data-dependent states stored as columns.
+
+    :formula: Psi'_{i,a,s} = sum_{j,b} U_{i,a,j,b} Psi_{j,b,s}
+    :param alpha1: real displacement control
+    :param alpha2: imaginary displacement control
+    :param psi: qubit rotation phase
+    :param theta: qubit rotation angle
+    :param n_data: number of data states batched in columns
+    :param Nt: Fock-space truncation dimension
+    :param state: stacked state matrix with shape (2*Nt, n_data)
+    :return: ECD-evolved batched state matrix
+    """
     dimension = 2 * Nt
 
     ECD_QM = ECD_unitary(alpha1, alpha2, psi, theta, Nt).reshape(2, Nt, 2, Nt)
@@ -339,6 +468,13 @@ def ECD_unitary_QM_Mulstate(alpha1, alpha2, psi, theta, n_data, Nt, state):
 
 def total_error_displacement_onemode_mulstate(data, parameters, depth, Nt, entangle="UEMR", r=0):
     """
+    Evaluate the main one-mode real-displacement classification objective for a full dataset.
+
+    :formula: |psi_in> = U_p (I_qb kron S(r)) |0>_qb |0>
+    :formula: |psi_i> = V_m (I_qb kron D(alpha_i)) |psi_in>
+    :formula: error_i = p0_i y_i^2 + p1_i (y_i - 1)^2
+    :formula: total error = sum_i error_i, with qubit-branch averaging for UEMR
+    :formula: cost in scripts = total error + (<n> - n_constraint)^2
     :param entangle: EN: entangled; UEMR: unentangled measurement readout; UEMS: unentangled mixed state; UEP: unentangled projection
     :param r: the squeezing parameter
     :param data: data = [alpha_x, label]
@@ -423,6 +559,10 @@ def total_error_displacement_onemode_mulstate(data, parameters, depth, Nt, entan
 
 def total_hl_displacement_onemode_mulstate(data, parameters, depth, Nt, entangle="UEMR", r=0):
     """
+    Compute the Helstrom lower bound for the prepared probe after class-conditioned displacements.
+
+    :formula: rho_y = mean_{i: label_i=y} D(alpha_i) rho_in D(alpha_i)^\dagger
+    :formula: P_Helstrom = (1 - ||rho_0 - rho_1||_1 / 2) / 2
     :param entangle: EN: entangled; UEMR: unentangled measurement readout; UEMS: unentangled mixed state; UEP: unentangled projection
     :param r: the squeezing parameter
     :param data: data = [alpha_x, label]
@@ -474,7 +614,10 @@ def total_hl_displacement_onemode_mulstate(data, parameters, depth, Nt, entangle
 
 def total_error_displacement_onemode_mulstate_fixedinput(inputstate, data, parameters, depth, Nt, entangle="UEMR"):
     """
+    Evaluate the measurement-stage error when the input probe state is supplied directly.
 
+    :formula: |psi_i> = V_m (I_qb kron D(alpha_i)) |psi_in>
+    :formula: error_i = p0_i y_i^2 + p1_i (y_i - 1)^2
     :param entangle:EN: entangled; UNM: untangled mixed; UNP: unentangle projection
     :param r: the squeezing parameter
     :param data: data = [alpha_x,alpha_y,label]
@@ -548,6 +691,11 @@ def total_error_displacement_onemode_mulstate_fixedinput(inputstate, data, param
 
 def total_error_complex_displacement_onemode_mulstate(data, parameters, depth, Nt, entangle="UEMR", r=0):
     """
+    Evaluate the one-mode complex-displacement objective for 2D phase-space datasets.
+
+    :formula: alpha_i = alpha_x_i + i alpha_y_i
+    :formula: |psi_i> = V_m (I_qb kron D(alpha_i)) U_p |0>_qb |0>
+    :formula: balanced error = (mean_{y=0} p1_i + mean_{y=1} p0_i) / 2
     :param entangle: EN: entangled; UEMR: unentangled measurement readout; UEP: unentangled projection; EN-inverse: entangled inverse measurement
     :param r: the squeezing parameter
     :param data: data = [alpha_x, alpha_y, label]
@@ -1654,6 +1802,12 @@ def beam_splitter_matrix(theta, phi1, phi2, phi3=torch.tensor([0])):
 
 def error_probability_onemode_Gau(data, r, threshold):
     """
+    Estimate the Gaussian one-mode baseline error using a squeezed state and homodyne threshold.
+
+    :formula: V = diag(exp(-2r)/2, exp(2r)/2)
+    :formula: mu_q = sqrt(2) alpha_x
+    :formula: P(q > threshold) = (1 + erf((mu_q - threshold)/(sqrt(2) sigma_q))) / 2
+    :formula: error = P(q>thr) y + P(q<=thr) (1-y)
     :param data: data = [alpha_x, label]
     :param r: squeezing parameter
     :param threshold: homodyne threshold
@@ -1681,6 +1835,15 @@ def error_probability_onemode_Gau(data, r, threshold):
 
 
 def total_error_onemode_GAU(data, r, threshold):
+    """
+    Sum the one-mode Gaussian baseline errors over all datapoints.
+
+    :formula: total error = sum_i error_probability_onemode_Gau(data_i, r, threshold)
+    :param data: data = [alpha_x, label]
+    :param r: squeezing parameter
+    :param threshold: homodyne threshold
+    :return: total error and threshold
+    """
     n_data = data.shape[0]
     error_total = 0
     for i in range(n_data):
@@ -1690,6 +1853,12 @@ def total_error_onemode_GAU(data, r, threshold):
 
 def error_probability_twomode_Gau(data, bs_parameters, r):
     """
+    Estimate the two-mode Gaussian baseline after beam-splitter mixing and homodyne readout.
+
+    :formula: V0 = diag(exp(-2r)/2, exp(2r)/2, 1/2, 1/2)
+    :formula: V' = S2 S1 V0 S1^T S2^T
+    :formula: mu' = S2 (S1 mu0 + sqrt(2)[alpha_x,0,alpha_y,0]^T)
+    :formula: error = P(q_1>thr) y + P(q_1<=thr) (1-y)
     :param data: data = [alpha_x, alpha_y, label]
     :param bs_parameters: beam splitter parameters and threshold
     :param r: squeezing parameter
@@ -1731,6 +1900,13 @@ def error_probability_twomode_Gau(data, bs_parameters, r):
 
 
 def total_error_twomode_GAU(data, bs_parameters, gamma):
+    """
+    :formula: total error = sum_i error_probability_twomode_Gau(data_i, bs_parameters, gamma)
+    :param data: data = [alpha_x, alpha_y, label]
+    :param bs_parameters: beam splitter parameters and threshold
+    :param gamma: squeezing parameter
+    :return: total error and beam-splitter parameters
+    """
     n_data = data.shape[0]
     et = 0
     for i in range(n_data):
@@ -1899,6 +2075,14 @@ def wigner_matrix_onemode(rho, limit, bins, disp=True):
 
 
 def energy_n_QM(state, Nt):
+    """
+    Compute the mean photon number of the bosonic mode while tracing over the qubit branch.
+
+    :formula: <n> = sum_{n=0}^{Nt-1} n (|psi_{0,n}|^2 + |psi_{1,n}|^2)
+    :param state: one-mode qubit-mode state
+    :param Nt: Fock-space truncation dimension
+    :return: mean photon number of the bosonic mode
+    """
     p = torch.abs(state) ** 2
     p_mode = p[0:Nt] + p[Nt:2 * Nt]
     energy = torch.sum(torch.arange(0, Nt).reshape(1, -1) * p_mode.reshape(1, -1))
@@ -1906,6 +2090,14 @@ def energy_n_QM(state, Nt):
 
 
 def energy_n_M(state, Nt):
+    """
+    Compute the mean photon number of a one-mode bosonic state.
+
+    :formula: <n> = sum_{n=0}^{Nt-1} n |psi_n|^2
+    :param state: one-mode bosonic state
+    :param Nt: Fock-space truncation dimension
+    :return: mean photon number
+    """
     p_mode = torch.abs(state) ** 2
     energy = torch.sum(torch.arange(0, Nt).reshape(1, -1) * p_mode.reshape(1, -1))
     return energy
@@ -1913,7 +2105,8 @@ def energy_n_M(state, Nt):
 
 def error_probability_displacement_onemode(data, parameters, depth, Nt, entangle, r=0):
     """
-
+    :formula: |psi_i> = V_m (I_qb kron D(alpha_i)) U_p |0>_qb |0>
+    :formula: error_i = p0_i y_i^2 + p1_i (y_i - 1)^2
     :param entangle:EN: entangled; UNM: untangled mixed; UNP: unentangle projection
     :param r: the squeezing parameter
     :param data: data = [alpha_x,alpha_y,label]
@@ -2417,7 +2610,11 @@ def error_set_zero(errorlist,threhold):
 
 def Gaussian_error_onemode(data, n_constraint, thr):
     """
+    Use the analytical Gaussian homodyne formula at fixed energy for a 1D dataset.
 
+    :formula: r = asinh(sqrt(n_constraint))
+    :formula: P(q>thr) = (1 + erf((sqrt(2) alpha - thr)(sqrt(n)+sqrt(n+1)))) / 2
+    :formula: average error = mean_i[P_i y_i + (1-P_i)(1-y_i)]
     :param data: the linearly seperable  data
     :param n_constraint: the energy constrant
     :param thr: the q threshold
@@ -2449,6 +2646,9 @@ def Gaussian_error_onemode(data, n_constraint, thr):
 
 def data_one_dimensional_linear(epsilon, delta, n_data):
     """
+    Generate the clean symmetric 1D displacement dataset used by the linear ECD scripts.
+
+    :formula: class 0 alpha in [epsilon-delta, epsilon+delta], class 1 alpha = -class0 alpha
     :param epsilon: center displacement amplitude
     :param delta: half-width of the sampled interval
     :param n_data: number of samples per class
@@ -2463,6 +2663,9 @@ def data_one_dimensional_linear(epsilon, delta, n_data):
 
 def data_one_dimensional_linear_gaussian_noise(epsilon, delta, n_data):
     """
+    Generate the 1D displacement dataset with Gaussian jitter added to each class center.
+
+    :formula: alpha_0 ~ N(epsilon, delta^2), alpha_1 ~ N(-epsilon, delta^2)
     :param epsilon: center displacement amplitude
     :param delta: standard deviation of the Gaussian displacement noise
     :param n_data: number of samples per class
@@ -2479,6 +2682,16 @@ def data_one_dimensional_linear_gaussian_noise(epsilon, delta, n_data):
 
 
 def data_two_dimensional_linear_binaryline_variation(epsilon1, epsilon2, delta, n_data):
+    """
+    Generate two mirrored 2D line segments with tunable spread along both quadratures.
+
+    :formula: class 0 = (x,y), class 1 = (-x,y), x in [epsilon1-delta, epsilon1+delta], y in [-epsilon2, epsilon2]
+    :param epsilon1: displacement center along alpha_x
+    :param epsilon2: half-width along alpha_y
+    :param delta: half-width along alpha_x
+    :param n_data: number of samples per class
+    :return: data = [alpha_x, alpha_y, label]
+    """
     x = torch.linspace(epsilon1 - delta, epsilon1 + delta, n_data)
     y = torch.linspace(-epsilon2, epsilon2, n_data)
     x = x.reshape(-1, 1)
@@ -2541,6 +2754,17 @@ def data_xorline(epsilon, delta1, delta2, n_data):
 
 
 def data_circle(radius0, radius1, n_data0, n_data1, random=False):
+    """
+    Generate concentric circular classes in complex-displacement phase space.
+
+    :formula: class 0 = radius0(cos theta, sin theta), class 1 = radius1(cos theta, sin theta)
+    :param radius0: radius of label-0 circle
+    :param radius1: radius of label-1 circle
+    :param n_data0: number of label-0 angular samples
+    :param n_data1: number of label-1 angular samples
+    :param random: add random angular samples when True
+    :return: data = [alpha_x, alpha_y, label]
+    """
     theta0 = torch.linspace(0, 2 * np.pi, n_data0)
     x0 = radius0 * torch.cos(theta0).reshape(-1, 1)
     y0 = radius0 * torch.sin(theta0).reshape(-1, 1)
@@ -2566,6 +2790,16 @@ def data_circle(radius0, radius1, n_data0, n_data1, random=False):
 
 
 def data_circlevsring(epsilon, delta, n_data0, n_data1):
+    """
+    Generate an inner disk-like class against an outer ring-like class.
+
+    :formula: class 0 radii in [0, delta], class 1 radii in [epsilon-delta/2, epsilon+delta/2]
+    :param epsilon: center radius of the outer ring
+    :param delta: radius spread
+    :param n_data0: number of angles per inner radius
+    :param n_data1: number of angles per outer radius
+    :return: data = [alpha_x, alpha_y, label]
+    """
     radius0 = np.linspace(0, delta, 3).reshape(-1, 1)
     radius1 = np.linspace(epsilon - delta / 2, epsilon + delta / 2, 3).reshape(-1, 1)
     theta0 = np.linspace(0, 2 * np.pi, n_data0, endpoint=False).reshape(1, -1)
@@ -2581,6 +2815,16 @@ def data_circlevsring(epsilon, delta, n_data0, n_data1):
 
 
 def data_two_dimensional_binaryline(epsilon1, epsilon2, n_data, theta=0):
+    """
+    Generate two parallel 2D binary lines, optionally rotated in phase space.
+
+    :formula: R(theta) [[+/-epsilon1], y], y in [-epsilon2, epsilon2]
+    :param epsilon1: separation from decision line
+    :param epsilon2: half-length along the line
+    :param n_data: number of samples per class
+    :param theta: rotation angle of the two lines
+    :return: data = [alpha_x, alpha_y, label]
+    """
     R = np.array([[np.cos(theta), np.sin(theta)], [-np.sin(theta), np.cos(theta)]])
     x = (torch.ones(n_data) * epsilon1).reshape(1, -1)
     y = torch.linspace(-epsilon2, epsilon2, n_data).reshape(1, -1)
@@ -2626,6 +2870,9 @@ def data_one_dimensional_linear_Gaussian(epsilon, delta, n_data):
 
 def data_binary_pqaussian_noise(epsilon, sigma, n_data):
     """
+    Generate a noisy binary 2D dataset with independent Gaussian noise in q and p.
+
+    :formula: alpha_0 = (N(epsilon,sigma^2), N(0,sigma^2)), alpha_1 = (N(-epsilon,sigma^2), N(0,sigma^2))
     :param epsilon: center displacement amplitude on q
     :param sigma: standard deviation of Gaussian noise on q and p
     :param n_data: number of samples per class
@@ -2642,6 +2889,15 @@ def data_binary_pqaussian_noise(epsilon, sigma, n_data):
 
 
 def data_one_dimensional_nonlinear(epsilon, delta, n_data):
+    """
+    Generate a 1D nonlinear classification dataset with interleaved displacement clusters.
+
+    :formula: class 0 near {-2epsilon, +epsilon}, class 1 near {-epsilon, +2epsilon}
+    :param epsilon: displacement spacing
+    :param delta: half-width around each center
+    :param n_data: number of samples around each center
+    :return: data = [alpha_x, label]
+    """
     x1 = torch.linspace(-2 * epsilon - delta, -2 * epsilon + delta, n_data).reshape(-1, 1)
     x2 = torch.linspace(-epsilon - delta, -epsilon + delta, n_data).reshape(-1, 1)
     x3 = torch.linspace(epsilon - delta, epsilon + delta, n_data).reshape(-1, 1)
@@ -2656,6 +2912,20 @@ def data_one_dimensional_nonlinear(epsilon, delta, n_data):
 
 
 def data_lissajous_curve(delta0, delta1, A0, A1, ndata0,ndata1,wx=np.pi, wy=np.pi):
+    """
+    Generate curved complex-displacement classes from Lissajous-style phase-space trajectories.
+
+    :formula: alpha_x = A sin(w_x t), alpha_y = A sin(w_y t + delta)
+    :param delta0: phase offset for label 0
+    :param delta1: phase offset for label 1
+    :param A0: amplitude for label 0
+    :param A1: amplitude for label 1
+    :param ndata0: number of label-0 samples
+    :param ndata1: number of label-1 samples
+    :param wx: x angular frequency
+    :param wy: y angular frequency
+    :return: data = [alpha_x, alpha_y, label]
+    """
     t0 = torch.linspace(0, 2, ndata0).reshape(-1, 1)
     x0 = A0 * torch.sin(wx * t0)
     y0 = A0 * torch.sin(wy * t0 + delta0)
@@ -2808,12 +3078,28 @@ def Error_squeezecounting_zeronoise_analytical2(alpha, r):
 
 
 def number_state(n, Nt):
+    """
+    Return a single Fock basis vector for building analytical probe states.
+
+    :formula: |n> = e_n in the truncated Fock basis
+    :param n: photon number
+    :param Nt: Fock-space truncation dimension
+    :return: number state |n>
+    """
     state = torch.zeros((Nt, 1), dtype=torch.complex128)
     state[n, 0] = 1
     return state
 
 
 def squeezing_vacuum_state(r, Nt):
+    """
+    Build the squeezed vacuum directly from its even-photon Fock expansion.
+
+    :formula: S(r)|0> = sum_n (-1)^n sqrt((2n)!)/(2^n n! sqrt(cosh r)) tanh(r)^n |2n>
+    :param r: squeezing parameter
+    :param Nt: Fock-space truncation dimension
+    :return: squeezed vacuum state
+    """
     state = torch.zeros((Nt, 1))
     for n in range(int(Nt / 2)):
         state[2 * n, 0] = (-1) ** n * (1 / np.sqrt(np.cosh(r))) * (np.tanh(r) ** n) * math.sqrt(
@@ -2837,6 +3123,15 @@ from scipy.stats import binom
 
 
 def binomial_state(p, N, Nt):
+    """
+    Build a finite binomial photon-number superposition for analytical comparisons.
+
+    :formula: |psi> = sum_{i=0}^N sqrt(BinomPMF(i; N,p)) |i>
+    :param p: binomial success probability
+    :param N: binomial order
+    :param Nt: Fock-space truncation dimension
+    :return: binomial state amplitudes
+    """
     state = np.zeros((Nt, 1))
     for i in range(N + 1):
         rv = binom(N, p)
@@ -2845,6 +3140,13 @@ def binomial_state(p, N, Nt):
 
 
 def reciprocal_binomial_state(theta, N, Nt):
+    """
+    :formula: |psi> propto sum_{i=0}^N exp(i i(theta-pi/2)) / sqrt(C(N,i)) |i>
+    :param theta: phase parameter
+    :param N: binomial order
+    :param Nt: Fock-space truncation dimension
+    :return: normalized reciprocal-binomial state
+    """
     state = np.zeros((Nt, 1), dtype=complex)
     for i in range(N + 1):
         state[i, 0] = np.exp(1j * i * (theta - np.pi / 2)) / np.sqrt(math.comb(N, i))
@@ -2854,6 +3156,13 @@ def reciprocal_binomial_state(theta, N, Nt):
 
 
 def binomial_code_state(N, Nt, parity):
+    """
+    :formula: |psi_parity> = sum_{i mod 2 = parity} sqrt(C(N,i)/2^(N-1)) |i>
+    :param N: binomial order
+    :param Nt: Fock-space truncation dimension
+    :param parity: selected photon-number parity, 0 or 1
+    :return: binomial code state
+    """
     state = np.zeros((Nt, 1), dtype=complex)
     for i in range(N + 1):
         if i % 2 == parity:
@@ -2862,6 +3171,19 @@ def binomial_code_state(N, Nt, parity):
 
 
 def GKP_state_approx(j, delta, kappa, d, Nt=50, slimit=5, type_torch=False):
+    """
+    Approximate a finite-energy GKP code state by summing finitely many displaced squeezed peaks.
+
+    :formula: |j_GKP> propto sum_s exp(-0.5(kappa alpha(ds+j))^2) exp(i pi s) X(alpha(ds+j)) S(-log|delta|)|0>
+    :param j: logical GKP index
+    :param delta: spike width
+    :param kappa: envelope width
+    :param d: code dimension
+    :param Nt: Fock-space truncation dimension
+    :param slimit: finite lattice cutoff
+    :param type_torch: return torch tensor when True
+    :return: approximate GKP state
+    """
     alpha = np.sqrt(2 * np.pi / d)
     state = torch.zeros((Nt, 1), dtype=torch.complex128)
     for s in torch.arange(-slimit, slimit, 1):
@@ -2881,6 +3203,16 @@ def GKP_state_approx(j, delta, kappa, d, Nt=50, slimit=5, type_torch=False):
 
 
 def cat_state(alpha, theta, Nt, torch=False):
+    """
+    Build a normalized even/odd-like cat state from two oppositely displaced vacuum states.
+
+    :formula: |cat> propto D(alpha)|0> + exp(i theta) D(-alpha)|0>
+    :param alpha: coherent displacement amplitude
+    :param theta: relative phase
+    :param Nt: Fock-space truncation dimension
+    :param torch: return torch tensor when True
+    :return: normalized cat state
+    """
     state0 = torch.zeros((Nt, 1), dtype=torch.complex128)
     state0[0, 0] = 1
     D1 = complex_displacement_operator(alpha, 0, Nt)
@@ -2908,6 +3240,14 @@ def cat_vacuum_superposition_state(alpha, theta, theta_w, Nt=50, torch=False):
 
 
 def cat_state_energy(alpha, theta):
+    """
+    Compute the closed-form photon number of the two-component cat state.
+
+    :formula: <n> = |alpha|^2(1 - cos(theta) exp(-2|alpha|^2)) / (1 + cos(theta) exp(-2|alpha|^2))
+    :param alpha: coherent displacement amplitude
+    :param theta: relative phase
+    :return: mean photon number of the cat state
+    """
     return (np.abs(alpha) ** 2
             * (1 - np.cos(theta) * np.exp(-2 * np.abs(alpha) ** 2))
             / (1 + np.cos(theta) * np.exp(-2 * np.abs(alpha) ** 2)))
@@ -3024,18 +3364,50 @@ def matrix_one_norm_torch(rho):
 
 
 def trace_distance(rho1, rho2):
+    """
+    Measure how distinguishable two density matrices are using trace distance.
+
+    :formula: T(rho1,rho2) = ||rho1-rho2||_1 / 2
+    :param rho1: first density matrix
+    :param rho2: second density matrix
+    :return: trace distance
+    """
     return 0.5 * matrix_one_norm(rho1 - rho2)
 
 
 def trace_distance_torch(rho1, rho2):
+    """
+    Measure how distinguishable two density matrices are using trace distance.
+
+    :formula: T(rho1,rho2) = ||rho1-rho2||_1 / 2
+    :param rho1: first density matrix
+    :param rho2: second density matrix
+    :return: trace distance
+    """
     return 0.5 * matrix_one_norm_torch(rho1 - rho2)
 
 
 def helstrom_limit(rho1, rho2):
+    """
+    Return the minimum binary discrimination error for two equally likely quantum states.
+
+    :formula: P_err^* = (1 - T(rho1,rho2)) / 2
+    :param rho1: first class density matrix
+    :param rho2: second class density matrix
+    :return: Helstrom minimum error for equal priors
+    """
     return 0.5 * (1 - trace_distance(rho1, rho2))
 
 
 def helstrom_limit_torch(rho1, rho2):
+    """
+    Return the minimum binary discrimination error for two equally likely quantum states.
+
+    :formula: P_err^* = (1 - T(rho1,rho2)) / 2
+    :param rho1: first class density matrix
+    :param rho2: second class density matrix
+    :return: Helstrom minimum error for equal priors
+    """
     return 0.5 * (1 - trace_distance_torch(rho1, rho2))
 
 
